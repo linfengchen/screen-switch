@@ -95,9 +95,11 @@ fn parse_rules(output: &str) -> Option<Vec<(PathBuf, bool)>> {
         .parse()
         .ok()?;
     let mut rules = Vec::new();
+    let mut entries = 0;
     while let Some(line) = lines.next() {
-        let (index, path) = line.split_once(" : ")?;
-        if index.parse::<usize>().ok()? != rules.len() + 1 || !path.starts_with('/') {
+        let (index, identity) = line.split_once(" : ")?;
+        entries += 1;
+        if index.parse::<usize>().ok()? != entries {
             return None;
         }
         let allowed = match lines.next()? {
@@ -105,9 +107,12 @@ fn parse_rules(output: &str) -> Option<Vec<(PathBuf, bool)>> {
             "(Block incoming connections)" => false,
             _ => return None,
         };
-        rules.push((PathBuf::from(path), allowed));
+        // macOS lists some apps by bundle ID, which cannot be matched to a path.
+        if identity.starts_with('/') {
+            rules.push((PathBuf::from(identity), allowed));
+        }
     }
-    (count == rules.len()).then_some(rules)
+    (count == entries).then_some(rules)
 }
 
 async fn policy() -> Policy {
@@ -272,5 +277,21 @@ mod tests {
         );
         assert_eq!(Policy::BlockAll.status(Some(exe)), Status::Restricted);
         assert_eq!(Policy::Disabled.status(Some(exe)), Status::Granted);
+    }
+
+    #[test]
+    fn bundle_id_entries_do_not_hide_app_rules() {
+        let rules = "Total number of apps = 3 \n1 : net.yanue.V2rayU \n             (Block incoming connections)\n2 : /Applications/ScreenSwitch.app \n             (Allow incoming connections)\n3 : com.tencent.WeWorkMac \n             (Allow incoming connections)\n";
+        let status =
+            |exe| parse_rules(rules).map(|r| Policy::Rules(r).status(Some(Path::new(exe))));
+        assert_eq!(
+            status("/Applications/ScreenSwitch.app/Contents/MacOS/ScreenSwitch"),
+            Some(Status::Granted)
+        );
+        assert_eq!(
+            status("/Support Folder/Deskflow.app/Contents/MacOS/deskflow-core"),
+            Some(Status::Unknown)
+        );
+        assert!(parse_rules(&rules.replace("= 3", "= 4")).is_none());
     }
 }

@@ -31,7 +31,7 @@ Switch computers without opening the main window. Open ScreenSwitch from the men
 
 Check [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
 
-On macOS, unzip the download and move `ScreenSwitch.app` to Applications. If macOS blocks the first launch because the app is not notarized, confirm that you downloaded it from the official repository above, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. You do not need to disable system security checks.
+On macOS, unzip the download and use Finder to move `ScreenSwitch.app` to Applications before opening it. If you open it from the download location, macOS may run it from a temporary path; firewall authorization is tied to that path and may stop working on the next launch. If macOS blocks the first launch because the app is not notarized, confirm that you downloaded it from the official repository above, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. You do not need to disable system security checks.
 
 ## Requirements
 
