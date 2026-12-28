@@ -1,16 +1,23 @@
-//! Track only the time of supported local keyboard or mouse activity.
+//! Track the time of supported local keyboard or mouse activity and detect the
+//! reset chord, which must work even when Deskflow captures input but hangs.
 //! Deskflow injects desktop events, not device input on these interfaces.
 //!
 //! - macOS reads HID device values through IOHIDManager (Input Monitoring).
 //! - Windows reads Raw Input; injected `SendInput` events carry no device handle.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(target_os = "macos", windows))]
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 static BASE: OnceLock<Instant> = OnceLock::new();
 /// Nanoseconds after `BASE` of the latest physical input, plus one (0 = none).
 static LAST: AtomicU64 = AtomicU64::new(0);
+static RESET: Notify = Notify::const_new();
+#[cfg(any(target_os = "macos", windows))]
+static CHORD: Mutex<ResetChord> = Mutex::new(ResetChord::new());
 
 fn base() -> Instant {
     *BASE.get_or_init(Instant::now)
@@ -30,6 +37,60 @@ pub(crate) fn last_activity() -> Option<Instant> {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetKey {
+    Control,
+    Alt,
+    Shift,
+    Trigger,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+struct ResetChord {
+    control: bool,
+    alt: bool,
+    shift: bool,
+    trigger: bool,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+impl ResetChord {
+    const fn new() -> Self {
+        Self {
+            control: false,
+            alt: false,
+            shift: false,
+            trigger: false,
+        }
+    }
+
+    /// Returns true once per press of the trigger with every modifier held.
+    fn update(&mut self, key: ResetKey, down: bool) -> bool {
+        let held = match key {
+            ResetKey::Control => &mut self.control,
+            ResetKey::Alt => &mut self.alt,
+            ResetKey::Shift => &mut self.shift,
+            ResetKey::Trigger => &mut self.trigger,
+        };
+        let pressed = down && !*held;
+        *held = down;
+        pressed && key == ResetKey::Trigger && self.control && self.alt && self.shift
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn update_reset_chord(key: ResetKey, down: bool) {
+    if CHORD.lock().unwrap().update(key, down) {
+        RESET.notify_one();
+    }
+}
+
+/// Wait until the reset chord is pressed on a physical keyboard.
+pub(crate) async fn wait_reset() {
+    RESET.notified().await;
+}
+
 pub(crate) fn start() {
     base();
     platform::start();
@@ -37,6 +98,7 @@ pub(crate) fn start() {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use super::ResetKey;
     use core_foundation::array::CFArray;
     use core_foundation::base::{CFRelease, CFType, TCFType};
     use core_foundation::dictionary::CFDictionary;
@@ -80,12 +142,27 @@ mod platform {
         fn CGPreflightListenEventAccess() -> bool;
     }
 
+    fn reset_key(usage: u32) -> Option<ResetKey> {
+        match usage {
+            0xE0 | 0xE4 => Some(ResetKey::Control),
+            0xE1 | 0xE5 => Some(ResetKey::Shift),
+            0xE2 | 0xE6 => Some(ResetKey::Alt),
+            0x15 => Some(ResetKey::Trigger), // R
+            _ => None,
+        }
+    }
+
     extern "C" fn on_value(_: *mut c_void, result: i32, _: *mut c_void, value: *mut c_void) {
         if result != 0 || value.is_null() {
             return;
         }
         unsafe {
             let element = IOHIDValueGetElement(value);
+            if !element.is_null() && IOHIDElementGetUsagePage(element) == 0x07 {
+                if let Some(key) = reset_key(IOHIDElementGetUsage(element)) {
+                    super::update_reset_chord(key, IOHIDValueGetIntegerValue(value) != 0);
+                }
+            }
             // Ignore initial absolute positions, releases, and status reports.
             let interactive = !element.is_null()
                 && (1..=std::mem::size_of::<isize>() as isize)
@@ -165,8 +242,10 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use super::ResetKey;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_R, VK_SHIFT};
     use windows_sys::Win32::UI::Input::{
         GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
         RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RIDEV_INPUTSINK, RID_INPUT,
@@ -203,14 +282,31 @@ mod platform {
             };
             if read != u32::MAX && read >= header_size && (read as usize) <= buffer.0.len() {
                 let input = unsafe { &*buffer.0.as_ptr().cast::<RAWINPUT>() };
-                if !input.header.hDevice.is_null()
-                    && active_input(input, (read - header_size) as usize)
-                {
-                    super::mark();
+                let size = (read - header_size) as usize;
+                if !input.header.hDevice.is_null() {
+                    track_reset_chord(input, size);
+                    if active_input(input, size) {
+                        super::mark();
+                    }
                 }
             }
         }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    fn track_reset_chord(input: &RAWINPUT, size: usize) {
+        if input.header.dwType != RIM_TYPEKEYBOARD || size < std::mem::size_of::<RAWKEYBOARD>() {
+            return;
+        }
+        let keyboard = unsafe { input.data.keyboard };
+        let key = match keyboard.VKey {
+            VK_CONTROL => ResetKey::Control,
+            VK_MENU => ResetKey::Alt,
+            VK_SHIFT => ResetKey::Shift,
+            VK_R => ResetKey::Trigger,
+            _ => return,
+        };
+        super::update_reset_chord(key, u32::from(keyboard.Flags) & RI_KEY_BREAK == 0);
     }
 
     fn active_input(input: &RAWINPUT, size: usize) -> bool {
@@ -312,6 +408,24 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_needs_every_modifier_held_when_the_key_goes_down() {
+        use ResetKey::*;
+        let mut chord = ResetChord::new();
+        assert!(!chord.update(Control, true));
+        assert!(!chord.update(Trigger, true));
+        assert!(!chord.update(Trigger, false));
+        assert!(!chord.update(Alt, true));
+        assert!(!chord.update(Shift, true));
+        assert!(chord.update(Trigger, true));
+        assert!(!chord.update(Trigger, true));
+        assert!(!chord.update(Trigger, false));
+        assert!(chord.update(Trigger, true));
+        assert!(!chord.update(Trigger, false));
+        assert!(!chord.update(Shift, false));
+        assert!(!chord.update(Trigger, true));
+    }
 
     #[test]
     fn activity_is_monotonic_and_recent() {

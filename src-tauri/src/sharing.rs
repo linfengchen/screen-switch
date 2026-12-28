@@ -65,7 +65,8 @@ pub fn host_for_target(
     Ok(local_host)
 }
 
-const EMERGENCY_RECLAIM_KEYSTROKE: &str = "Control+Alt+Shift+F12";
+/// Also detected from hardware in `physical_input`, for when Deskflow hangs.
+const RESET_SHORTCUT: &str = "Ctrl+Alt+Shift+R";
 
 /// Translate a ScreenSwitch shortcut string into Deskflow `server.conf`
 /// `keystroke(...)` syntax for the given Host platform.
@@ -187,23 +188,27 @@ fn map_deskflow_key(token: &str) -> Option<String> {
     Some(mapped.to_owned())
 }
 
-fn render_server(primary: &str, host_shortcut: Option<&str>) -> String {
+fn render_server(primary: &str, platform: &str, host_shortcut: Option<&str>) -> String {
     // Deskflow 1.27 takes screen names from QSettings. Leave out edge links;
     // only ScreenSwitch selects the visible endpoint after a DDC write.
-    // Bind both the emergency escape and the user's configured switch shortcut
+    // Bind both the reset shortcut and the user's configured switch shortcut
     // so pressing the shortcut on the Host hardware always reclaims local input
     // even if the remote peer is asleep, locked, or unreachable.
-    let mut config = format!(
-        "section: options\n    clipboardSharing = false\n    keystroke({EMERGENCY_RECLAIM_KEYSTROKE}) = switchToScreen({primary})\n"
-    );
-    if let Some(shortcut) = host_shortcut.filter(|ks| {
-        !ks.eq_ignore_ascii_case(EMERGENCY_RECLAIM_KEYSTROKE)
-            && ks
-                .bytes()
+    let reset = deskflow_keystroke(RESET_SHORTCUT, platform);
+    let switch = host_shortcut
+        .filter(|ks| {
+            ks.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'_')
-    }) {
+        })
+        .filter(|ks| {
+            reset
+                .as_deref()
+                .is_none_or(|reset| !ks.eq_ignore_ascii_case(reset))
+        });
+    let mut config = String::from("section: options\n    clipboardSharing = false\n");
+    for keystroke in reset.as_deref().into_iter().chain(switch) {
         config.push_str(&format!(
-            "    keystroke({shortcut}) = switchToScreen({primary})\n"
+            "    keystroke({keystroke}) = switchToScreen({primary})\n"
         ));
     }
     config.push_str("end\n");
@@ -704,7 +709,8 @@ impl Sharing {
             let request = crate::windows_service::ServiceStartRequest {
                 host: local_is_host,
                 settings_ini: settings_text,
-                server_conf: local_is_host.then(|| render_server(&own, role.host_shortcut())),
+                server_conf: local_is_host
+                    .then(|| render_server(&own, crate::model::platform(), role.host_shortcut())),
                 certificate_pem: identity.pem.clone(),
                 peer_fingerprint: peer.offer.certificate.clone(),
                 backspace_to_delete,
@@ -754,7 +760,10 @@ impl Sharing {
                 )?;
             }
             if local_is_host {
-                fs::write(&server, render_server(&own, role.host_shortcut()))?;
+                fs::write(
+                    &server,
+                    render_server(&own, crate::model::platform(), role.host_shortcut()),
+                )?;
             }
             let _ = fs::remove_file(base.join("route"));
             let _ = fs::remove_file(base.join("route-result"));
@@ -828,7 +837,10 @@ impl Sharing {
                 )?;
             }
             if local_is_host {
-                fs::write(&server, render_server(&own, role.host_shortcut()))?;
+                fs::write(
+                    &server,
+                    render_server(&own, crate::model::platform(), role.host_shortcut()),
+                )?;
             }
             let _ = fs::remove_file(base.join("route"));
             let _ = fs::remove_file(base.join("route-result"));
@@ -1778,9 +1790,16 @@ mod tests {
         assert_eq!(deskflow_keystroke("A", "win32"), None);
         assert_eq!(deskflow_keystroke("", "win32"), None);
 
-        let server = render_server("ss-local", Some("Control+Shift+Right"));
-        assert!(server.contains("keystroke(Control+Alt+Shift+F12) = switchToScreen(ss-local)"));
-        assert!(server.contains("keystroke(Control+Shift+Right) = switchToScreen(ss-local)"));
+        for (platform, reset) in [
+            ("darwin", "Control+Shift+Super+r"),
+            ("win32", "Control+Shift+Alt+r"),
+        ] {
+            let server = render_server("ss-local", platform, Some("Control+Shift+Right"));
+            assert!(server.contains(&format!("keystroke({reset}) = switchToScreen(ss-local)")));
+            assert!(server.contains("keystroke(Control+Shift+Right) = switchToScreen(ss-local)"));
+            let same = render_server("ss-local", platform, Some(reset));
+            assert_eq!(same.matches("keystroke(").count(), 1);
+        }
     }
 
     #[tokio::test]

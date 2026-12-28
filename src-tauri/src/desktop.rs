@@ -172,7 +172,7 @@ pub fn run() {
             tauri::async_runtime::spawn(crate::commands::supervise_input_sharing(
                 app.handle().clone(),
             ));
-            tauri::async_runtime::spawn(crate::commands::supervise_host_hotkey_reclaim(
+            tauri::async_runtime::spawn(crate::commands::supervise_local_reclaim(
                 app.handle().clone(),
             ));
             if listen_for_peers {

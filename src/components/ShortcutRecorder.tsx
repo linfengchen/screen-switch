@@ -110,6 +110,20 @@ function parseValue(value: string, isMac: boolean): { mods: string[]; key: strin
   return { mods, key };
 }
 
+export function ShortcutKeys({ value, isMac }: { value: string; isMac: boolean }) {
+  const { mods, key } = parseValue(value, isMac);
+  return (
+    <>
+      {mods.map((mod, index) => (
+        <span key={`${mod}-${index}`} className="shortcut-recorder__mod">
+          {mod}
+        </span>
+      ))}
+      {key && <span className="shortcut-recorder__key">{key}</span>}
+    </>
+  );
+}
+
 export function ShortcutRecorder({
   value,
   platform,
@@ -120,7 +134,6 @@ export function ShortcutRecorder({
   const [recording, setRecording] = useState(false);
   const recordingRef = useRef(false);
   const ref = useRef<HTMLButtonElement>(null);
-  const { mods, key } = parseValue(value, isMac);
 
   const stopRecording = useCallback((resume = true) => {
     if (!recordingRef.current) return;
@@ -215,14 +228,7 @@ export function ShortcutRecorder({
             <span className="shortcut-recorder__caret" />
           </>
         ) : value ? (
-          <>
-            {mods.map((mod, index) => (
-              <span key={`${mod}-${index}`} className="shortcut-recorder__mod">
-                {mod}
-              </span>
-            ))}
-            {key && <span className="shortcut-recorder__key">{key}</span>}
-          </>
+          <ShortcutKeys value={value} isMac={isMac} />
         ) : (
           <span className="shortcut-recorder__placeholder">{placeholder}</span>
         )}

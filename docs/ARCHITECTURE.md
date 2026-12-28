@@ -57,7 +57,7 @@ docs/                    开发、架构、发布文档
 | `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                                                            |
 | `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                                                   |
 | `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                                                                                                                                                            |
-| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                                                                                                                                                                |
+| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间、识别重置快捷键；协调一次性唤醒同步与主动切换                                                                                                                                                                |
 | `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                                                                                                                                                                     |
 | `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                                                                                                                                                                       |
 
@@ -96,7 +96,7 @@ sequenceDiagram
 #### 启动与唤醒同步
 
 - 应用启动、系统唤醒后开启 30 秒的一次性窗口。正常显示熄屏后亮屏也可开启窗口；应用主动请求亮屏、正在为对端转发输入的 Host 普通亮屏不触发同步。同步要求窗口内的本机键鼠活动，也接受紧邻系统唤醒的触发输入。
-- macOS 使用 IOHIDManager（需要 ScreenSwitch 的输入监控权限），Windows 使用 Raw Input 的设备事件。只在内存保留最近一次活动时间，不保存、不发送按键值或鼠标数据。不把 Deskflow 注入的事件当作本机 HID 活动，也不扫描或推断键鼠接线。
+- macOS 使用 IOHIDManager（需要 ScreenSwitch 的输入监控权限），Windows 使用 Raw Input 的设备事件。只在内存保留最近一次活动时间，以及重置快捷键四个按键的按下状态；不保存、不发送按键值或鼠标数据。不把 Deskflow 注入的事件当作本机 HID 活动，也不扫描或推断键鼠接线。
 - 有本机活动的一端发出签名 `SyncProbe`；若两端同时竞争且仍能通信，主动切换优先于尚未写入的唤醒同步，同类请求按设备 ID 仲裁。同步发起端写入本机配置的输入源，即使上次记录已经是本机；成功后释放旧会话并用 `Synced` 通知受理该请求的对端。对端不在线时只能同步本机，不保证对端的记录同时更新。窗口消费或到期后，普通活动不再触发切屏。
 
 ### 4.3 键鼠共享
@@ -106,7 +106,7 @@ sequenceDiagram
 - Host 端持有会话（`desired_input`），由 `supervise_input_sharing` 守护：切换画面时保持引擎预热状态，轻微网络抖动先容忍断线窗口再按退避重连，只要对端仍应答签名心跳，失败只退避不放弃。
 - Windows 授权安装 `ScreenSwitchInputService` 后，`sharing.rs` 通过命名管道请求服务端以活动控制台会话的 `winlogon.exe` 主令牌（`LocalSystem` + `TokenUIAccess`）启动 `deskflow-core.exe`，证书与私钥保存在受保护的 `%ProgramData%\ScreenSwitch` 管理员 ACL 目录，覆盖锁屏、登录界面与管理员窗口的输入注入；首次授权后，应用启动或校验权限时若检测到新的已签名 `ScreenSwitch.exe` / `runtime.tar.gz`，会通过 Minisign 公钥验签并由服务端在管理员受保护目录中验证哈希后完成静默自升级，无需再次 UAC 授权。
 - 用户或唤醒同步切换、对端发来当前切换 ID 的 `Phase::Release`（休眠或熄屏）、本机休眠、关闭键鼠共享或解绑都会释放会话。连接也可因无障碍权限缺失、对端心跳超时（15 秒）或连续重连失败超过 2 分钟而终止。延迟到达的 `Release` 不会影响另一次切换的会话。
-- Host 端的 Deskflow 在钩子层拦截切换快捷键和 `Ctrl+Alt+Shift+F12`，任何时候都能把画面和键鼠收回本机。
+- Host 端的 Deskflow 在钩子层拦截切换快捷键和重置快捷键 `Ctrl+Alt+Shift+R`，用于把画面和键鼠收回本机。`physical_input.rs` 同时从硬件输入识别重置快捷键，不依赖 Deskflow：`supervise_local_reclaim` 先强制结束引擎以释放键鼠，再等待切换锁、通知对端释放会话并切回本机。
 - 当 macOS 作为 Host 向 Windows 共享键鼠且开启「macOS 键位映射」时，通过 Deskflow 的 `computer_<remote>` 配置写入每台设备修饰键映射（默认 `Command -> Ctrl`、`Control -> Win`、`Option -> Alt`），并按需通过环境变量 `SCREENSWITCH_BACKSPACE_TO_DELETE` 将发往对端的 `Delete (⌫)` 改写为 `Delete`；该映射仅在转发到对端时生效，不影响 Host 本机按键与快捷键拦截。
 
 ### 4.4 DDC 只写不读

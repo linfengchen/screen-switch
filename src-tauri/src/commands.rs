@@ -1938,15 +1938,28 @@ pub async fn set_wol_enabled(
     Ok(status)
 }
 
-pub(crate) async fn supervise_host_hotkey_reclaim(app: AppHandle) {
+/// Return the display, keyboard, and mouse to this computer after the switch
+/// shortcut is pressed on the Host or the reset chord on any local keyboard.
+pub(crate) async fn supervise_local_reclaim(app: AppHandle) {
     let state = app.state::<AppState>();
     loop {
-        state.sharing.wait_reclaim().await;
-        let _access = state.ddc_access.lock().await;
-        state.targets.lock().await.desired_input = None;
-        stop_sharing_and_restore_shortcut(&app, &state).await;
-        let result = apply_side_locked(&app, &state, Side::Local).await;
-        crate::desktop::show_switch_feedback(&app, result);
+        tokio::select! {
+            () = state.sharing.wait_reclaim() => {}
+            () = crate::physical_input::wait_reset() => {
+                tracing::info!(target: "screenswitch", event = "input_reset_requested");
+            }
+        }
+        // Free captured input first; a switch in progress can hold the lock.
+        state.sharing.stop().await;
+        {
+            let _access = state.ddc_access.lock().await;
+            release_local_route(&app, &state).await;
+            let result = apply_side_locked(&app, &state, Side::Local).await;
+            crate::desktop::show_switch_feedback(&app, result);
+        }
+        // Deskflow and the hardware listener can both report the same press.
+        let _ = tokio::time::timeout(Duration::ZERO, state.sharing.wait_reclaim()).await;
+        let _ = tokio::time::timeout(Duration::ZERO, crate::physical_input::wait_reset()).await;
     }
 }
 

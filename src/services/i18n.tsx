@@ -130,6 +130,10 @@ const zhCN: Record<string, string> = {
   shortcutLabel: "切换快捷键",
   shortcutRegistered: "快捷键已注册",
   shortcutNotRegistered: "快捷键未注册（可能被占用）",
+  resetShortcutLabel: "重置键鼠",
+  resetShortcutHint: "键鼠切不回来时，在手头的键盘上按下，画面和键鼠会回到这台电脑。",
+  resetShortcutHintMac:
+    "键鼠切不回来时，在手头的键盘上按下，画面和键鼠会回到这台电脑。需要允许 ScreenSwitch 的输入监控。",
   generalTitle: "通用",
   autostartLabel: "登录时静默自启动",
   languageLabel: "语言",
@@ -447,6 +451,11 @@ const enUS: Record<string, string> = {
   shortcutLabel: "Switch shortcut",
   shortcutRegistered: "Shortcut registered",
   shortcutNotRegistered: "Shortcut not registered (may be in use)",
+  resetShortcutLabel: "Reset keyboard and mouse",
+  resetShortcutHint:
+    "If your keyboard and mouse get stuck, press this on the keyboard you are using to bring them and the display back to its computer.",
+  resetShortcutHintMac:
+    "If your keyboard and mouse get stuck, press this on the keyboard you are using to bring them and the display back to its computer. Requires Input Monitoring for ScreenSwitch.",
   generalTitle: "General",
   autostartLabel: "Launch silently at login",
   languageLabel: "Language",

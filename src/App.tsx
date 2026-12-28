@@ -20,7 +20,7 @@ import {
   updaterEnabled,
 } from "./services/updater";
 import { PeerPairing } from "./components/PeerPairing";
-import { ShortcutRecorder } from "./components/ShortcutRecorder";
+import { ShortcutKeys, ShortcutRecorder } from "./components/ShortcutRecorder";
 import {
   GlassButton,
   GlassCard,
@@ -544,6 +544,14 @@ export default function App() {
                     platform={platform as "" | "darwin" | "win32" | "unsupported"}
                     onChange={setShortcut}
                   />
+                </GlassField>
+                <GlassField
+                  label={t("resetShortcutLabel")}
+                  hint={t(platform === "darwin" ? "resetShortcutHintMac" : "resetShortcutHint")}
+                >
+                  <span className="shortcut-recorder__value">
+                    <ShortcutKeys value="Ctrl+Alt+Shift+R" isMac={platform === "darwin"} />
+                  </span>
                 </GlassField>
               </GlassCard>
 
